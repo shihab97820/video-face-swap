@@ -12,11 +12,17 @@ your device - nothing is uploaded to a server.
 2. Upload a **target video** (MP4, MOV or WEBM). Short clips of 5-15 seconds
    work best, especially on integrated graphics.
 3. Adjust **Trim** if you only want part of the video.
-4. Tap **Preview 3 sec + Speed Check** to see the result and how fast your
+4. Use **Adjust Head** to place the head professionally: drag the head
+   directly on the preview, or use **Head Size** (60-130%, Auto Fit
+   default 92% so the head fits the neck and body), **Position X/Y**,
+   **Rotation**, **Neck Coverage** (how far down the neck the head
+   covers) and **Edge Feather**. **Auto Fit** resets everything to the
+   professional auto size and position; **Center** only recenters.
+5. Tap **Preview 3 sec + Speed Check** to see the result and how fast your
    device can process it.
-5. Tap **Export** and keep the tab open and visible. Export records in real
+6. Tap **Export** and keep the tab open and visible. Export records in real
    time, so a 10 second clip takes at least 10 seconds.
-6. Download the result. It is MP4 when your browser supports recording MP4,
+7. Download the result. It is MP4 when your browser supports recording MP4,
    otherwise WEBM (the button always shows the real format).
 
 ## Defaults for integrated graphics
@@ -38,7 +44,10 @@ your device - nothing is uploaded to a server.
 - Real-time face warp onto video frames with WebGL
 - Selected face (tap a face in the preview) or all faces
 - Trim start/end, 3 second preview with speed estimate
-- Blend, face size and edge feather controls
+- Adjust Head controls: drag the head on the preview, head size,
+  position X/Y, rotation, neck coverage and edge feather, with an
+  Auto Fit reset (settings are remembered in your browser)
+- Blend control
 - Skin tone and lighting matching
 - Crop to Original, 9:16, 16:9 or 1:1
 - Keep or mute the original audio in the export

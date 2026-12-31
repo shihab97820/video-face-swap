@@ -50,7 +50,13 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .swap{width:100%;margin-top:11px;border:0;border-radius:13px;padding:13px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:800;font-size:15px;cursor:pointer}
 .swap:disabled{opacity:.5;cursor:not-allowed}
 .actions{display:flex;gap:6px;margin-top:8px}.actions .btn{flex:1;padding:9px 4px;font-weight:700}
-#previewCanvas{width:100%;max-height:62vh;object-fit:contain;background:#0b0b12;border-radius:14px;display:block;cursor:pointer}
+#previewCanvas{width:100%;max-height:62vh;object-fit:contain;background:#0b0b12;border-radius:14px;display:block;cursor:grab;touch-action:none}
+#previewCanvas.dragging{cursor:grabbing}
+.adjust{margin-top:9px}
+.adjgrid{display:grid;grid-template-columns:1fr 1fr;gap:7px 14px;font-size:12px}
+.adj{display:grid;grid-template-columns:86px 1fr 42px;align-items:center;gap:6px;min-width:0}
+.adj .val{text-align:right;color:var(--sub)}
+@media(max-width:460px){.adjgrid{grid-template-columns:1fr}}
 .bar{height:7px;background:var(--border);border-radius:99px;margin-top:8px;overflow:hidden}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .25s}
 #status{font-size:12px;color:var(--sub);margin-top:8px;line-height:1.5;white-space:pre-line}
@@ -113,6 +119,19 @@ a.dl{display:none;text-align:center;margin-top:8px;padding:11px;border-radius:12
   </div>
   <div class="meta" id="modeInfo" style="text-align:left;margin:0 2px">Full Head: hair, ears and head shape come from the source photo, down to the neck. Use a photo showing the full head.</div>
 
+  <div class="card adjust" id="adjustCard">
+    <div class="label"><span>Adjust Head</span><span style="display:flex;gap:5px"><button class="btn" id="centerBtn">Center</button><button class="btn" id="autoFitBtn" style="font-weight:800">Auto Fit</button></span></div>
+    <div class="adjgrid">
+      <label class="adj"><span>Head Size</span><input type="range" data-adj="headSize" min="60" max="130" step="1" value="92"><span class="val" data-adjval="headSize">92%</span></label>
+      <label class="adj"><span>Neck Coverage</span><input type="range" data-adj="neck" min="0" max="100" step="1" value="50"><span class="val" data-adjval="neck">50%</span></label>
+      <label class="adj"><span>Position X</span><input type="range" data-adj="posX" min="-80" max="80" step="0.5" value="0"><span class="val" data-adjval="posX">0%</span></label>
+      <label class="adj"><span>Position Y</span><input type="range" data-adj="posY" min="-80" max="80" step="0.5" value="0"><span class="val" data-adjval="posY">0%</span></label>
+      <label class="adj"><span>Rotation</span><input type="range" data-adj="rotation" min="-20" max="20" step="0.5" value="0"><span class="val" data-adjval="rotation">0&deg;</span></label>
+      <label class="adj"><span>Edge Feather</span><input type="range" data-adj="feather" min="0" max="100" step="1" value="50"><span class="val" data-adjval="feather">50%</span></label>
+    </div>
+    <div class="meta" style="text-align:left">Drag the head directly on the preview to place it. Auto Fit resets to the professional size and position.</div>
+  </div>
+
   <div class="quick" id="quick"></div>
 
   <button class="btn all" id="allBtn">All Options</button>
@@ -155,7 +174,7 @@ const S={
   trimStart:0,trimEnd:0,
   facesMode:'Selected',selectedRank:0,lastFaces:[],
   mode:'Full Head',segmenter:null,segReady:false,segError:'',headCanvas:null,headReady:false,headBuilding:false,
-  blend:85,faceSize:100,feather:50,sharpness:50,color:50,
+  blend:85,headSize:92,posX:0,posY:0,rotation:0,neck:50,feather:50,sharpness:50,color:50,headMeta:null,
   crop:'Original',fps:30,loop:false,blurOthers:false,
   resolution:'720p',quality:'Fast',
   format:'Auto',audioMode:'Keep',fileSize:'Balanced',
@@ -191,6 +210,36 @@ function setMode(mode){
 $('modeFull').onclick=()=>setMode('Full Head');
 $('modeFace').onclick=()=>setMode('Face Only');
 
+/* ---------- Adjust Head: manual position / size / rotation / coverage ---------- */
+const ADJ_DEFAULTS={headSize:92,posX:0,posY:0,rotation:0,neck:50,feather:50};
+const ADJ_UNITS={headSize:'%',posX:'%',posY:'%',rotation:'\u00B0',neck:'%',feather:'%'};
+try{
+  const saved=JSON.parse(localStorage.getItem('videoswap-adjust')||'null');
+  if(saved)for(const k in ADJ_DEFAULTS)if(Number.isFinite(+saved[k]))S[k]=+saved[k];
+}catch(e){}
+function fmtAdj(k){const v=S[k];return (Number.isInteger(v)?v:v.toFixed(1))+ADJ_UNITS[k]}
+function syncAdjustUI(){
+  document.querySelectorAll('[data-adj]').forEach(inp=>{inp.value=S[inp.dataset.adj]});
+  document.querySelectorAll('[data-adjval]').forEach(el=>{el.textContent=fmtAdj(el.dataset.adjval)});
+}
+function saveAdjust(){
+  try{const o={};for(const k in ADJ_DEFAULTS)o[k]=S[k];localStorage.setItem('videoswap-adjust',JSON.stringify(o))}catch(e){}
+}
+document.querySelectorAll('[data-adj]').forEach(inp=>{
+  inp.addEventListener('input',()=>{
+    S[inp.dataset.adj]=+inp.value;syncAdjustUI();saveAdjust();
+    drawCurrentFrame(false,true);
+  });
+});
+$('autoFitBtn').onclick=()=>{
+  Object.assign(S,ADJ_DEFAULTS);syncAdjustUI();saveAdjust();drawCurrentFrame(false,true);
+  setStatus('<span class="ok">Auto Fit applied: head sized to the body, centered on the neck.</span>');
+};
+$('centerBtn').onclick=()=>{
+  S.posX=0;S.posY=0;S.rotation=0;syncAdjustUI();saveAdjust();drawCurrentFrame(false,true);
+};
+syncAdjustUI();
+
 /* ---------- All Options tabs ---------- */
 let activeTab='Face',panelOpen=false;
 const TABS=['Face','Video','Quality','Export','More'];
@@ -214,7 +263,6 @@ function renderOpts(){
     h+=optRow('Faces',seg('facesMode',['Selected','All'],S.facesMode));
     h+=optRow('Face Mapping',seg('mapping',['1 to 1','+ Pair'],'1 to 1',['+ Pair']));
     h+=slider('blend','Blend',30,100,S.blend);
-    h+=slider('faceSize','Face Size',85,115,S.faceSize);
     h+=optRow('Expression',seg('expression',['Target','Source'],'Target',['Source']));
     h+=optRow('Keep Hair',seg('keepHair',['On','Off'],'Off',['On','Off']));
     h+=optRow('Keep Glasses',seg('keepGlasses',['On','Off'],'Off',['On','Off']));
@@ -233,7 +281,6 @@ function renderOpts(){
     h+=optRow('Quality',seg('quality',['Fast','Balanced','Best'],S.quality));
     h+=slider('sharpness','Sharpness',0,100,S.sharpness);
     h+=slider('color','Color',0,100,S.color);
-    h+=slider('feather','Edge Feather',0,100,S.feather);
     h+=optRow('Denoise',seg('denoise',['On','Off'],'Off',['On','Off']));
     h+=optRow('Restore Old Video',seg('restore',['On','Off'],'Off',['On','Off']));
     h+=optRow('Background',seg('bg',['Keep','Blur','Remove'],'Keep',['Blur','Remove']));
@@ -261,7 +308,7 @@ function renderOpts(){
     group.querySelectorAll('button:not(:disabled)').forEach(b=>b.onclick=()=>onSeg(group.dataset.seg,b.dataset.v));
   });
   document.querySelectorAll('[data-slider]').forEach(inp=>{
-    inp.oninput=()=>{S[inp.dataset.slider]=+inp.value;inp.nextElementSibling.textContent=inp.value+'%';drawCurrentFrame()};
+    inp.oninput=()=>{S[inp.dataset.slider]=+inp.value;inp.nextElementSibling.textContent=inp.value+'%';drawCurrentFrame(false,true)};
   });
 }
 function onSeg(key,v){
@@ -464,7 +511,7 @@ function buildHeadCutout(){
     const lm=S.srcLandmarks,box=faceBox(lm);
     const faceW=(box.x1-box.x0)*W,faceH=(lm[152].y-lm[10].y)*H;
     const cx=box.cx*W,chinY=lm[152].y*H;
-    const neckCutY=chinY+faceH*0.30;
+    const neckCutY=chinY+faceH*0.58;
     const alphaCanvas=document.createElement('canvas');alphaCanvas.width=W;alphaCanvas.height=H;
     const actx=alphaCanvas.getContext('2d',{willReadFrequently:true});
     actx.imageSmoothingEnabled=true;
@@ -475,9 +522,10 @@ function buildHeadCutout(){
     for(let y=0;y<H;y++){
       /* allowed half width: wide at hair/ears, narrow at the neck */
       let halfW;
-      if(y<=chinY)halfW=faceW*0.98;
-      else{const t=Math.min(1,(y-chinY)/Math.max(1,neckCutY-chinY));halfW=faceW*(0.98-0.60*t)}
-      const neckFade=y>neckCutY-faceH*0.16?Math.max(0,(neckCutY-y)/Math.max(1,faceH*0.16)):1;
+      {const d=(y-chinY)/Math.max(1,faceH);
+       /* wide for hair/ears, narrower at jaw/neck so source collar stays out */
+       halfW=faceW*(d<-0.35?0.98:d<0?0.98-(d+0.35)/0.35*0.30:Math.max(0.34,0.68-1.4*d))}
+      const neckFade=y>neckCutY-faceH*0.10?Math.max(0,(neckCutY-y)/Math.max(1,faceH*0.10)):1;
       for(let x=0;x<W;x++){
         const o=(y*W+x)*4;
         if(y>neckCutY||Math.abs(x-cx)>halfW)ad.data[o+3]=0;
@@ -490,7 +538,12 @@ function buildHeadCutout(){
     cctx.drawImage(S.srcImg,0,0,W,H);
     cctx.globalCompositeOperation='destination-in';
     cctx.drawImage(alphaCanvas,0,0);
-    S.headCanvas=cut;S.headReady=true;
+    S.headCanvas=cut;S.headReady=true;S._maskedHead=null;S._maskedKey='';
+    let bx0=W,bx1=0,by0=H,by1=0;
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+      if(ad.data[(y*W+x)*4+3]>24){if(x<bx0)bx0=x;if(x>bx1)bx1=x;if(y<by0)by0=y;if(y>by1)by1=y}
+    }
+    S.headMeta={chinY,faceH,bboxW:Math.max(2,bx1-bx0),bboxH:Math.max(2,by1-by0)};
     $('srcMeta').textContent=S.srcName+' - Full head ready (hair and ears included)';
     drawCurrentFrame(true);
   }catch(e){
@@ -508,7 +561,7 @@ function coverTargetHead(lm,rect,outW,outH){
   const faceW=(box.x1-box.x0)*rect.w;
   const foreheadY=rect.y+lm[10].y*rect.h,chinY=rect.y+lm[152].y*rect.h;
   const faceH=Math.max(10,chinY-foreheadY);
-  const top=foreheadY-faceH*0.58,bottom=chinY+faceH*0.30;
+  const top=foreheadY-faceH*0.58,bottom=chinY+faceH*0.16;
   const cx=rect.x+box.cx*rect.w,cy=(top+bottom)/2;
   const rx=faceW*0.80,ry=(bottom-top)/2;
   const ang=Math.atan2((lm[263].y-lm[33].y)*rect.h,(lm[263].x-lm[33].x)*rect.w);
@@ -526,7 +579,49 @@ function coverTargetHead(lm,rect,outW,outH){
   ctx.drawImage(S.video,rightX,0,stripW,stripH,cx-rx-20,cy-ry-20,(rx+20)*2,(ry+20)*2);
   ctx.restore();ctx.filter='none';ctx.globalAlpha=1;
 }
-function drawSourceHead(lm,rect){
+function headTransform(lm,rect){
+  const ta=anchorPx(lm,rect);
+  const box=faceBox(lm);
+  const faceW=Math.max(10,(box.x1-box.x0)*rect.w);
+  let autoCap=1;
+  if(S.mode==='Full Head'&&S.headReady&&S.headMeta&&S.srcLandmarks){
+    const sa=anchorPx(S.srcLandmarks,{x:0,y:0,w:S.headCanvas.width,h:S.headCanvas.height});
+    const sd=Math.hypot(sa.chin.x-sa.eye.x,sa.chin.y-sa.eye.y);
+    const td=Math.hypot(ta.chin.x-ta.eye.x,ta.chin.y-ta.eye.y);
+    if(sd>5&&td>5){
+      /* Professional proportion: the placed head (hair included) should not be
+         wider than about 1.5x the target face width, so it fits the neck/body. */
+      const predictedW=S.headMeta.bboxW*(td/sd);
+      autoCap=Math.max(0.78,Math.min(1,(faceW*1.5)/Math.max(1,predictedW)));
+    }
+  }
+  return{
+    anchor:ta.eye,faceW,autoCap,
+    scaleRel:(S.headSize/100)*autoCap,
+    rot:S.rotation*Math.PI/180,
+    offX:S.posX/100*faceW,offY:S.posY/100*faceW
+  };
+}
+function getMaskedHead(){
+  if(!S.headCanvas||!S.headMeta)return S.headCanvas;
+  const key=S.neck+'|'+S.feather+'|'+S.headCanvas.width+'x'+S.headCanvas.height;
+  if(S._maskedHead&&S._maskedKey===key)return S._maskedHead;
+  const W=S.headCanvas.width,H=S.headCanvas.height;
+  const c=document.createElement('canvas');c.width=W;c.height=H;
+  const cctx=c.getContext('2d');
+  cctx.drawImage(S.headCanvas,0,0);
+  /* Neck Coverage: how far below the chin the source head/neck covers,
+     fading out over the Edge Feather length. Cached until sliders change. */
+  const y0=S.headMeta.chinY+S.headMeta.faceH*(0.02+(S.neck/100)*0.42);
+  const y1=y0+S.headMeta.faceH*(0.03+(S.feather/100)*0.20);
+  const grad=cctx.createLinearGradient(0,y0,0,Math.max(y0+1,y1));
+  grad.addColorStop(0,'rgba(0,0,0,1)');grad.addColorStop(1,'rgba(0,0,0,0)');
+  cctx.globalCompositeOperation='destination-in';
+  cctx.fillStyle=grad;cctx.fillRect(0,0,W,H);
+  S._maskedHead=c;S._maskedKey=key;
+  return c;
+}
+function drawSourceHead(lm,rect,tr){
   if(!S.headReady||!S.headCanvas)return false;
   const W=S.headCanvas.width,H=S.headCanvas.height;
   const srcRect={x:0,y:0,w:W,h:H};
@@ -535,14 +630,14 @@ function drawSourceHead(lm,rect){
   const sd=Math.hypot(sa.chin.x-sa.eye.x,sa.chin.y-sa.eye.y);
   const td=Math.hypot(ta.chin.x-ta.eye.x,ta.chin.y-ta.eye.y);
   if(sd<5||td<5)return false;
-  const scale=td/sd*(S.faceSize/100);
-  const rot=Math.atan2(ta.chin.y-ta.eye.y,ta.chin.x-ta.eye.x)-Math.atan2(sa.chin.y-sa.eye.y,sa.chin.x-sa.eye.x);
+  const scale=td/sd*tr.scaleRel;
+  const rot=Math.atan2(ta.chin.y-ta.eye.y,ta.chin.x-ta.eye.x)-Math.atan2(sa.chin.y-sa.eye.y,sa.chin.x-sa.eye.x)+tr.rot;
   const gain=S.lastGain||[1,1,1];
   const lum=Math.max(0.85,Math.min(1.15,(gain[0]+gain[1]+gain[2])/3));
   ctx.save();
   if(S.quick['Skin Match']||S.quick['Lighting'])ctx.filter='brightness('+lum.toFixed(3)+')';
-  ctx.translate(ta.eye.x,ta.eye.y);ctx.rotate(rot);ctx.scale(scale,scale);
-  ctx.drawImage(S.headCanvas,-sa.eye.x,-sa.eye.y);
+  ctx.translate(ta.eye.x+tr.offX,ta.eye.y+tr.offY);ctx.rotate(rot);ctx.scale(scale,scale);
+  ctx.drawImage(getMaskedHead(),-sa.eye.x,-sa.eye.y);
   ctx.restore();ctx.filter='none';
   return true;
 }
@@ -658,21 +753,21 @@ function computeAlpha(){
 const _origOnInput=document.querySelectorAll.bind(document);
 setInterval(()=>{if(S._lastFeather!==S.feather){S._lastFeather=S.feather;computeAlpha()}},400);
 
-function renderWarp(targetLm,drawRect,outW,outH,gain){
+function renderWarp(targetLm,drawRect,outW,outH,gain,tr){
   if(!glReady||!meshIndices||!S.srcLandmarks)return;
   if(glCanvas.width!==outW||glCanvas.height!==outH){glCanvas.width=outW;glCanvas.height=outH}
   gl.viewport(0,0,outW,outH);
   gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
   gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
-  const box=faceBox(targetLm);
-  const cx=drawRect.x+box.cx*drawRect.w,cy=drawRect.y+box.cy*drawRect.h;
-  const fs=S.faceSize/100;
+  const cos=Math.cos(tr.rot),sin=Math.sin(tr.rot);
   const n=S.srcLandmarks.length;
   const data=new Float32Array(n*5);
   for(let i=0;i<n;i++){
     let px=drawRect.x+targetLm[i].x*drawRect.w;
     let py=drawRect.y+targetLm[i].y*drawRect.h;
-    px=cx+(px-cx)*fs;py=cy+(py-cy)*fs;
+    const dx=px-tr.anchor.x,dy=py-tr.anchor.y;
+    px=tr.anchor.x+tr.offX+(dx*cos-dy*sin)*tr.scaleRel;
+    py=tr.anchor.y+tr.offY+(dx*sin+dy*cos)*tr.scaleRel;
     data[i*5]=px/outW*2-1;
     data[i*5+1]=1-py/outH*2;
     data[i*5+2]=S.srcLandmarks[i].x;
@@ -764,7 +859,7 @@ function smoothFaces(faces){
     return out;
   });
 }
-function renderFrame(forceDetect=false){
+function renderFrame(forceDetect=false,reuseFaces=false){
   if(!S.videoReady||S.video.readyState<2)return null;
   setupCanvasSize();
   const outW=canvas.width,outH=canvas.height;
@@ -776,7 +871,8 @@ function renderFrame(forceDetect=false){
   const t0=performance.now();
   let faces;
   const detectEvery=S.quality==='Fast'?2:1;
-  if(forceDetect||S.frameCount%detectEvery===0||!S.lastDetectFaces){
+  if(reuseFaces&&S.lastDetectFaces){faces=S.lastDetectFaces}
+  else if(forceDetect||S.frameCount%detectEvery===0||!S.lastDetectFaces){
     try{faces=detectFaces(S.video).map(f=>f.slice(0,468))}catch(e){faces=[]}
     faces.sort((a,b)=>faceArea(b)-faceArea(a));
     S.lastDetectFaces=faces;
@@ -797,13 +893,16 @@ function renderFrame(forceDetect=false){
       ctx.restore();ctx.filter='none';
     });
   }
+  S._lastRect=rect;
   for(const i of selected){
     if(S.frameCount%15===1||forceDetect)S.lastGain=computeGain(faces[i]);
+    const tr=headTransform(faces[i],rect);
+    if(i===selected[0]){S._lastTransform=tr;S._lastFaceW=tr.faceW}
     if(S.mode==='Full Head'&&S.headReady){
       coverTargetHead(faces[i],rect,outW,outH);
-      drawSourceHead(faces[i],rect);
+      drawSourceHead(faces[i],rect,tr);
     }
-    renderWarp(faces[i],rect,outW,outH,S.lastGain);
+    renderWarp(faces[i],rect,outW,outH,S.lastGain,tr);
     if(S.quick['Enhance']||S.sharpness!==50||S.color!==50){
       const con=1+(S.sharpness-50)/250+(S.quick['Enhance']?0.05:0);
       const sat=1+(S.color-50)/160+(S.quick['Enhance']?0.06:0);
@@ -814,11 +913,43 @@ function renderFrame(forceDetect=false){
   }
   return{faces:faces.length,ms:performance.now()-t0};
 }
-function drawCurrentFrame(force=false){
+function drawCurrentFrame(force=false,reuseFaces=false){
   if(S.playing||S.exporting)return;
-  renderFrame(force);
+  renderFrame(force,reuseFaces);
 }
+let dragState=null,suppressClick=false;
+canvas.addEventListener('pointerdown',e=>{
+  if(!S.lastFaces.length||!S._lastRect||S.showOriginal)return;
+  const r=canvas.getBoundingClientRect();
+  const nx=(e.clientX-r.left)/r.width,ny=(e.clientY-r.top)/r.height;
+  const rect=S._lastRect;
+  const idx=Math.min(S.selectedRank,S.lastFaces.length-1);
+  const b=faceBox(S.lastFaces[idx]);
+  const px=(rect.x+b.cx*rect.w)/canvas.width,py=(rect.y+b.cy*rect.h)/canvas.height;
+  if(Math.hypot(px-nx,py-ny)>0.42)return;
+  dragState={startX:e.clientX,startY:e.clientY,posX:S.posX,posY:S.posY,moved:false,
+    scaleX:canvas.width/r.width,scaleY:canvas.height/r.height,faceW:S._lastFaceW||120};
+  try{canvas.setPointerCapture(e.pointerId)}catch(err){}
+});
+canvas.addEventListener('pointermove',e=>{
+  if(!dragState)return;
+  const dx=(e.clientX-dragState.startX)*dragState.scaleX;
+  const dy=(e.clientY-dragState.startY)*dragState.scaleY;
+  if(Math.hypot(dx,dy)>4){dragState.moved=true;canvas.classList.add('dragging')}
+  if(!dragState.moved)return;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  S.posX=Math.round(clamp(dragState.posX+dx/dragState.faceW*100,-80,80)*2)/2;
+  S.posY=Math.round(clamp(dragState.posY+dy/dragState.faceW*100,-80,80)*2)/2;
+  syncAdjustUI();saveAdjust();drawCurrentFrame(false,true);
+});
+function endDrag(){
+  if(dragState&&dragState.moved)suppressClick=true;
+  dragState=null;canvas.classList.remove('dragging');
+}
+canvas.addEventListener('pointerup',endDrag);
+canvas.addEventListener('pointercancel',endDrag);
 canvas.addEventListener('click',e=>{
+  if(suppressClick){suppressClick=false;return}
   if(!S.lastFaces.length)return;
   const r=canvas.getBoundingClientRect();
   const nx=(e.clientX-r.left)/r.width,ny=(e.clientY-r.top)/r.height;
