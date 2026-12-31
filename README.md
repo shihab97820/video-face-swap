@@ -5,7 +5,10 @@ your device - nothing is uploaded to a server.
 
 ## How to use
 
-1. Upload a clear, front-facing **source photo**.
+1. Upload a clear, front-facing **source photo** showing the full head.
+   **Full Head (Beta)** is the default mode: hair, ears and head shape come
+   from the source photo, down to the neck. **Face Only** swaps only the
+   inner face and keeps the target hair and head shape.
 2. Upload a **target video** (MP4, MOV or WEBM). Short clips of 5-15 seconds
    work best, especially on integrated graphics.
 3. Adjust **Trim** if you only want part of the video.
@@ -27,6 +30,9 @@ your device - nothing is uploaded to a server.
 
 - Source photo upload, drag and drop, and paste (Ctrl+V)
 - Target video upload and drag and drop
+- Full Head mode (Beta): source head cut out with MediaPipe selfie
+  segmentation, aligned to the target head by face landmarks, target head
+  covered, neck join feathered, inner-face warp on top for expression
 - Face detection and landmarks with MediaPipe Face Landmarker
   (GPU delegate with automatic CPU fallback)
 - Real-time face warp onto video frames with WebGL
@@ -45,6 +51,9 @@ Options marked **Soon** in the interface are not implemented yet.
 ## Limits
 
 - Side-facing, covered, very small or dark faces swap poorly and may flicker.
+- Full Head is Beta: on busy backgrounds the covered target-head area can
+  show as a soft patch, and the neck join may be visible. A plain
+  background and a source photo with the full head visible work best.
 - Export is real-time recording; if processing is slower than real time,
   some frames are dropped. The speed check warns you before you export.
 - A clear front-facing source photo gives the best result.

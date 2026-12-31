@@ -107,6 +107,12 @@ a.dl{display:none;text-align:center;margin-top:8px;padding:11px;border-radius:12
     <div class="trimrow"><span>End</span><input type="range" id="trimEnd" min="0" max="0" step="0.1" value="0" disabled><span id="trimEndVal">0.0s</span></div>
   </div>
 
+  <div class="top" style="margin-top:10px" id="modeRow">
+    <button class="btn on" id="modeFull" style="flex:1;padding:9px 4px;font-weight:800">Full Head <span class="soon">Beta</span></button>
+    <button class="btn" id="modeFace" style="flex:1;padding:9px 4px;font-weight:800">Face Only</button>
+  </div>
+  <div class="meta" id="modeInfo" style="text-align:left;margin:0 2px">Full Head: hair, ears and head shape come from the source photo, down to the neck. Use a photo showing the full head.</div>
+
   <div class="quick" id="quick"></div>
 
   <button class="btn all" id="allBtn">All Options</button>
@@ -148,6 +154,7 @@ const S={
   video:$('targetVideo'),videoReady:false,videoName:'',
   trimStart:0,trimEnd:0,
   facesMode:'Selected',selectedRank:0,lastFaces:[],
+  mode:'Full Head',segmenter:null,segReady:false,segError:'',headCanvas:null,headReady:false,headBuilding:false,
   blend:85,faceSize:100,feather:50,sharpness:50,color:50,
   crop:'Original',fps:30,loop:false,blurOthers:false,
   resolution:'720p',quality:'Fast',
@@ -170,6 +177,19 @@ function renderQuick(){
     renderQuick();renderOpts();drawCurrentFrame();
   });
 }
+
+function setMode(mode){
+  S.mode=mode;
+  $('modeFull').classList.toggle('on',mode==='Full Head');
+  $('modeFace').classList.toggle('on',mode==='Face Only');
+  $('modeInfo').textContent=mode==='Full Head'
+    ?'Full Head (Beta): hair, ears and head shape come from the source photo, down to the neck. Use a photo showing the full head.'
+    :'Face Only: only the inner face changes. Target hair and head shape stay.';
+  if(mode==='Full Head'&&S.srcLandmarks&&!S.headReady)buildHeadCutout();
+  drawCurrentFrame(true);
+}
+$('modeFull').onclick=()=>setMode('Full Head');
+$('modeFace').onclick=()=>setMode('Face Only');
 
 /* ---------- All Options tabs ---------- */
 let activeTab='Face',panelOpen=false;
@@ -298,6 +318,7 @@ async function initModel(){
     catch(e){S.model=await vision.FaceLandmarker.createFromOptions(fileset,opts('CPU'));S.delegate='CPU'}
     S.modelReady=true;
     setStatus('<span class="ok">Face model ready ('+S.delegate+').</span> Upload a source photo and a target video.');
+    initSegmenter(vision,fileset);
     updateButtons();
     if(S.srcImg&&!S.srcLandmarks)detectSource();
     drawCurrentFrame();
@@ -316,7 +337,7 @@ function faceBox(lm){let x0=1,x1=0,y0=1,y1=0;for(const p of lm){x0=Math.min(x0,p
 
 /* ---------- Source photo ---------- */
 async function setSourceImage(img,name){
-  S.srcImg=img;S.srcName=name;S.srcLandmarks=null;
+  S.srcImg=img;S.srcName=name;S.srcLandmarks=null;S.headReady=false;S.headCanvas=null;
   $('srcDrop').innerHTML='';const view=document.createElement('img');view.src=img.src;view.alt='Source face';$('srcDrop').appendChild(view);
   $('srcMeta').textContent=name+' - '+img.naturalWidth+'x'+img.naturalHeight;
   uploadSourceTexture();
@@ -334,6 +355,7 @@ function detectSource(){
     S.srcQuality=ratio>0.45?'Good':ratio>0.25?'OK - a closer photo is better':'Small - use a closer photo for better quality';
     $('srcMeta').textContent=S.srcName+' - Face quality: '+S.srcQuality;
     setStatus('<span class="ok">Source face found.</span> '+(S.videoReady?'Now run Preview 3 sec + Speed Check.':'Now upload a target video.'));
+    if(S.mode==='Full Head')buildHeadCutout();
   }catch(e){setStatus('<span class="err">Face detection failed on this photo: '+esc(e.message||e)+'</span>')}
   updateButtons();drawCurrentFrame();
 }
@@ -400,6 +422,130 @@ $('srcPaste').onclick=async()=>{
     setStatus('<span class="warn">No image in the clipboard. Copy an image first, or press Ctrl+V on this page.</span>');
   }catch(e){setStatus('<span class="warn">Clipboard access was blocked. Press Ctrl+V on this page instead.</span>')}
 };
+
+
+/* ---------- Full Head: source head segmentation cutout ---------- */
+async function initSegmenter(vision,fileset){
+  const opts=delegate=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',delegate},
+    runningMode:'IMAGE',outputCategoryMask:false,outputConfidenceMasks:true});
+  try{
+    try{S.segmenter=await vision.ImageSegmenter.createFromOptions(fileset,opts('GPU'))}
+    catch(e){S.segmenter=await vision.ImageSegmenter.createFromOptions(fileset,opts('CPU'))}
+    S.segReady=true;
+    if(S.mode==='Full Head'&&S.srcLandmarks&&!S.headReady)buildHeadCutout();
+  }catch(e){
+    S.segError=String(e&&e.message||e);
+    if(S.mode==='Full Head')setStatus('<span class="warn">Full Head segmentation could not load, so Face Only will be used for now. Check your internet connection and reload to retry Full Head.</span>');
+  }
+}
+function buildHeadCutout(){
+  if(S.headBuilding||S.headReady)return;
+  if(!S.segReady||!S.srcImg||!S.srcLandmarks)return;
+  S.headBuilding=true;
+  try{
+    const result=S.segmenter.segment(S.srcImg);
+    const mask=result&&result.confidenceMasks&&result.confidenceMasks[0];
+    if(!mask)throw new Error('No segmentation mask returned');
+    const mw=mask.width,mh=mask.height;
+    const conf=mask.getAsFloat32Array();
+    const iw=S.srcImg.naturalWidth,ih=S.srcImg.naturalHeight;
+    const scale=Math.min(1,1024/Math.max(iw,ih));
+    const W=Math.max(2,Math.round(iw*scale)),H=Math.max(2,Math.round(ih*scale));
+    /* mask -> alpha canvas */
+    const maskCanvas=document.createElement('canvas');maskCanvas.width=mw;maskCanvas.height=mh;
+    const mctx=maskCanvas.getContext('2d');
+    const imgData=mctx.createImageData(mw,mh);
+    for(let i=0;i<mw*mh;i++){
+      const a=Math.max(0,Math.min(1,(conf[i]-0.35)/0.3));
+      imgData.data[i*4+3]=Math.round(a*255);
+    }
+    mctx.putImageData(imgData,0,0);
+    /* restrict to head + neck region, feather the neck join */
+    const lm=S.srcLandmarks,box=faceBox(lm);
+    const faceW=(box.x1-box.x0)*W,faceH=(lm[152].y-lm[10].y)*H;
+    const cx=box.cx*W,chinY=lm[152].y*H;
+    const neckCutY=chinY+faceH*0.30;
+    const alphaCanvas=document.createElement('canvas');alphaCanvas.width=W;alphaCanvas.height=H;
+    const actx=alphaCanvas.getContext('2d',{willReadFrequently:true});
+    actx.imageSmoothingEnabled=true;
+    actx.filter='blur(2px)';
+    actx.drawImage(maskCanvas,0,0,W,H);
+    actx.filter='none';
+    const ad=actx.getImageData(0,0,W,H);
+    for(let y=0;y<H;y++){
+      /* allowed half width: wide at hair/ears, narrow at the neck */
+      let halfW;
+      if(y<=chinY)halfW=faceW*0.98;
+      else{const t=Math.min(1,(y-chinY)/Math.max(1,neckCutY-chinY));halfW=faceW*(0.98-0.60*t)}
+      const neckFade=y>neckCutY-faceH*0.16?Math.max(0,(neckCutY-y)/Math.max(1,faceH*0.16)):1;
+      for(let x=0;x<W;x++){
+        const o=(y*W+x)*4;
+        if(y>neckCutY||Math.abs(x-cx)>halfW)ad.data[o+3]=0;
+        else ad.data[o+3]=Math.round(ad.data[o+3]*neckFade);
+      }
+    }
+    actx.putImageData(ad,0,0);
+    const cut=document.createElement('canvas');cut.width=W;cut.height=H;
+    const cctx=cut.getContext('2d');
+    cctx.drawImage(S.srcImg,0,0,W,H);
+    cctx.globalCompositeOperation='destination-in';
+    cctx.drawImage(alphaCanvas,0,0);
+    S.headCanvas=cut;S.headReady=true;
+    $('srcMeta').textContent=S.srcName+' - Full head ready (hair and ears included)';
+    drawCurrentFrame(true);
+  }catch(e){
+    S.segError=String(e&&e.message||e);
+    setStatus('<span class="warn">Full Head cutout failed ('+esc(S.segError)+'). Face Only swap will be used until it works.</span>');
+  }finally{S.headBuilding=false}
+}
+function anchorPx(lm,rect){
+  const eye={x:rect.x+(lm[33].x+lm[263].x)/2*rect.w,y:rect.y+(lm[33].y+lm[263].y)/2*rect.h};
+  const chin={x:rect.x+lm[152].x*rect.w,y:rect.y+lm[152].y*rect.h};
+  return{eye,chin};
+}
+function coverTargetHead(lm,rect,outW,outH){
+  const box=faceBox(lm);
+  const faceW=(box.x1-box.x0)*rect.w;
+  const foreheadY=rect.y+lm[10].y*rect.h,chinY=rect.y+lm[152].y*rect.h;
+  const faceH=Math.max(10,chinY-foreheadY);
+  const top=foreheadY-faceH*0.58,bottom=chinY+faceH*0.30;
+  const cx=rect.x+box.cx*rect.w,cy=(top+bottom)/2;
+  const rx=faceW*0.80,ry=(bottom-top)/2;
+  const ang=Math.atan2((lm[263].y-lm[33].y)*rect.h,(lm[263].x-lm[33].x)*rect.w);
+  const vw=S.video.videoWidth,vh=S.video.videoHeight;
+  ctx.save();
+  ctx.beginPath();ctx.ellipse(cx,cy,rx,ry,ang,0,Math.PI*2);ctx.clip();
+  ctx.filter='blur(18px)';
+  /* stretch background strips from both sides of the head across the covered area */
+  const stripW=Math.max(8,vw*0.05);
+  const leftX=Math.max(0,box.x0*vw-stripW*1.6);
+  const rightX=Math.min(vw-stripW,box.x1*vw+stripW*0.6);
+  const stripH=Math.max(24,lm[10].y*vh);
+  ctx.drawImage(S.video,leftX,0,stripW,stripH,cx-rx-20,cy-ry-20,(rx+20)*2,(ry+20)*2);
+  ctx.globalAlpha=0.55;
+  ctx.drawImage(S.video,rightX,0,stripW,stripH,cx-rx-20,cy-ry-20,(rx+20)*2,(ry+20)*2);
+  ctx.restore();ctx.filter='none';ctx.globalAlpha=1;
+}
+function drawSourceHead(lm,rect){
+  if(!S.headReady||!S.headCanvas)return false;
+  const W=S.headCanvas.width,H=S.headCanvas.height;
+  const srcRect={x:0,y:0,w:W,h:H};
+  const sa=anchorPx(S.srcLandmarks,srcRect);
+  const ta=anchorPx(lm,rect);
+  const sd=Math.hypot(sa.chin.x-sa.eye.x,sa.chin.y-sa.eye.y);
+  const td=Math.hypot(ta.chin.x-ta.eye.x,ta.chin.y-ta.eye.y);
+  if(sd<5||td<5)return false;
+  const scale=td/sd*(S.faceSize/100);
+  const rot=Math.atan2(ta.chin.y-ta.eye.y,ta.chin.x-ta.eye.x)-Math.atan2(sa.chin.y-sa.eye.y,sa.chin.x-sa.eye.x);
+  const gain=S.lastGain||[1,1,1];
+  const lum=Math.max(0.85,Math.min(1.15,(gain[0]+gain[1]+gain[2])/3));
+  ctx.save();
+  if(S.quick['Skin Match']||S.quick['Lighting'])ctx.filter='brightness('+lum.toFixed(3)+')';
+  ctx.translate(ta.eye.x,ta.eye.y);ctx.rotate(rot);ctx.scale(scale,scale);
+  ctx.drawImage(S.headCanvas,-sa.eye.x,-sa.eye.y);
+  ctx.restore();ctx.filter='none';
+  return true;
+}
 
 /* ---------- WebGL face warp ---------- */
 const FACE_OVAL=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
@@ -653,6 +799,10 @@ function renderFrame(forceDetect=false){
   }
   for(const i of selected){
     if(S.frameCount%15===1||forceDetect)S.lastGain=computeGain(faces[i]);
+    if(S.mode==='Full Head'&&S.headReady){
+      coverTargetHead(faces[i],rect,outW,outH);
+      drawSourceHead(faces[i],rect);
+    }
     renderWarp(faces[i],rect,outW,outH,S.lastGain);
     if(S.quick['Enhance']||S.sharpness!==50||S.color!==50){
       const con=1+(S.sharpness-50)/250+(S.quick['Enhance']?0.05:0);
